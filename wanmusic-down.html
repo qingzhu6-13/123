@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>文件下载</title>
+    <!-- 内联关键Tailwind配置和CSS以加快首次渲染 -->
+    <script>
+        // 内联Tailwind配置以避免额外的网络请求
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        primary: '#3B82F6',
+                        success: '#10B981',
+                        neutral: '#1F2937',
+                    },
+                }
+            }
+        }
+    </script>
+    <style type="text/tailwindcss">
+        @layer utilities {
+            .progress-transition {
+                transition: width 0.3s ease-in-out;
+            }
+            .btn-effect {
+                @apply transform hover:scale-105 transition-all duration-300;
+            }
+        }
+    </style>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="icon" href="favicon.ico" type="image/x-icon">
+</head>
+<body class="bg-gray-50 min-h-screen flex items-center justify-center p-4 font-sans">
+    <div class="w-full max-w-md bg-white rounded-xl shadow-lg overflow-hidden transition-all duration-500 hover:shadow-xl">
+        <div class="p-6">
+            <div class="text-center mb-6">
+                <h1 class="text-[clamp(1.5rem,3vw,2rem)] font-bold text-neutral mb-2">
+                    文件下载
+                </h1>
+                <p class="text-gray-500">正在处理您的文件...</p>
+            </div>
+            
+            <div class="mb-4">
+                <label class="block text-sm font-medium text-gray-700 mb-1">文件名</label>
+                <div id="filename" class="w-full p-3 bg-gray-50 rounded-lg border border-gray-200 text-gray-800 truncate"></div>
+            </div>
+            
+            <div class="mb-6">
+                <div class="flex justify-between text-sm mb-1">
+                    <label class="font-medium text-gray-700">下载进度</label>
+                    <span id="progress-percent" class="text-primary font-medium">0%</span>
+                </div>
+                <div class="w-full bg-gray-200 rounded-full h-2.5 overflow-hidden">
+                    <div id="progress-bar" class="bg-primary h-2.5 rounded-full progress-transition w-0"></div>
+                </div>
+                <div id="progress-status" class="mt-1 text-sm text-gray-500 text-right">等待开始...</div>
+            </div>
+            
+            <button id="redownload-btn" class="w-full bg-primary hover:bg-primary/90 text-white font-medium py-3 px-4 rounded-lg btn-effect opacity-50 cursor-not-allowed" disabled>
+                重新下载
+            </button>
+        </div>
+    </div>
+
+    <script>
+        function getFileInfoFromParams() {
+            // 获取 ? 后面的部分
+            const queryString = window.location.search;
+            if (!queryString) {
+                showError('参数缺失<br>正确格式：访问地址?文件直链,保存文件名');
+                return null;
+            }
+
+            // 移除开头的 '?'
+            const queryWithoutQuestionMark = queryString.substring(1);
+
+            // 按第一个逗号分割
+            const parts = queryWithoutQuestionMark.split(',');
+            const fileUrl = parts[0]; // 逗号前的部分
+            const fileName = parts[1] || 'downloaded_file'; // 逗号后的部分，或默认名称
+
+            // 验证 fileUrl 是否有效
+            if (!fileUrl) {
+                showError('参数不完整<br>正确格式：访问地址?文件直链,保存文件名');
+                return null;
+            }
+            if (!fileUrl.startsWith('http://') && !fileUrl.startsWith('https://')) {
+                 showError('文件直链无效<br>必须以 http:// 或 https:// 开头');
+                 return null;
+            }
+
+            return { fileUrl, fileName };
+        }
+        
+        function showError(message) {
+            document.getElementById('filename').textContent = '参数错误';
+            document.getElementById('progress-status').innerHTML = message; // 使用 innerHTML 以支持换行
+            document.getElementById('progress-status').className = 'mt-1 text-sm text-red-500 text-right'; // 直接替换className
+        }
+        
+        function formatFileSize(bytes) {
+            if (bytes < 1024) return bytes + ' B';
+            else if (bytes < 1048576) return (bytes / 1024).toFixed(1) + ' KB';
+            else if (bytes < 1073741824) return (bytes / 1048576).toFixed(1) + ' MB';
+            else return (bytes / 1073741824).toFixed(1) + ' GB';
+        }
+        
+        let abortController = null;
+        
+        async function downloadFile(fileUrl, fileName) {
+            if (abortController) {
+                abortController.abort();
+            }
+            
+            abortController = new AbortController();
+            const { signal } = abortController;
+            
+            const progressBar = document.getElementById('progress-bar');
+            const progressPercent = document.getElementById('progress-percent');
+            const progressStatus = document.getElementById('progress-status');
+            const redownloadBtn = document.getElementById('redownload-btn');
+            
+            redownloadBtn.disabled = true;
+            redownloadBtn.classList.add('opacity-50', 'cursor-not-allowed');
+            
+            try {
+                // 对 fileUrl 进行解码，以处理可能的编码字符
+                const decodedFileUrl = decodeURIComponent(fileUrl);
+                const response = await fetch(decodedFileUrl, { 
+                    signal,
+                    method: 'GET',
+                    headers: {
+                        'Accept': 'application/octet-stream'
+                    }
+                });
+                
+                if (!response.ok) {
+                    throw new Error(`HTTP错误，状态码: ${response.status}`);
+                }
+                
+                if (!response.body) {
+                    throw new Error('浏览器不支持流式响应');
+                }
+                
+                const contentLength = response.headers.get('Content-Length');
+                const total = contentLength ? parseInt(contentLength, 10) : 0;
+                let loaded = 0;
+                
+                const reader = response.body.getReader();
+                const chunks = [];
+                
+                while (true) {
+                    const { done, value } = await reader.read();
+                    
+                    if (done) break;
+                    
+                    chunks.push(value);
+                    loaded += value.byteLength;
+                    
+                    if (total) {
+                        const percent = Math.round((loaded / total) * 100);
+                        progressBar.style.width = `${percent}%`;
+                        progressPercent.textContent = `${percent}%`;
+                        progressStatus.textContent = `正在下载: ${formatFileSize(loaded)} / ${formatFileSize(total)}`;
+                    } else {
+                        progressStatus.textContent = `正在下载: ${formatFileSize(loaded)}`;
+                    }
+                }
+                
+                progressBar.style.width = '100%';
+                progressBar.classList.remove('bg-primary');
+                progressBar.classList.add('bg-success');
+                progressPercent.textContent = '100%';
+                progressStatus.textContent = '下载完成，正在准备文件...';
+                
+                const blob = new Blob(chunks, { 
+                    type: response.headers.get('Content-Type') || 'application/octet-stream' 
+                });
+                const url = URL.createObjectURL(blob);
+                
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = fileName; // 使用解析出的 fileName
+                document.body.appendChild(a);
+                a.click();
+                
+                setTimeout(() => {
+                    document.body.removeChild(a);
+                    URL.revokeObjectURL(url);
+                    progressStatus.textContent = '下载已完成';
+                    
+                    redownloadBtn.disabled = false;
+                    redownloadBtn.classList.remove('opacity-50', 'cursor-not-allowed');
+                }, 100);
+                
+            } catch (error) {
+                if (error.name !== 'AbortError') {
+                    progressStatus.textContent = `下载失败: ${error.message}`;
+                    progressStatus.classList.add('text-red-500');
+                } else {
+                    progressStatus.textContent = '下载已取消';
+                }
+                
+                redownloadBtn.disabled = false;
+                redownloadBtn.classList.remove('opacity-50', 'cursor-not-allowed');
+            }
+        }
+        
+        document.addEventListener('DOMContentLoaded', () => {
+            const fileInfo = getFileInfoFromParams();
+            if (!fileInfo) return;
+            
+            const { fileUrl, fileName } = fileInfo; // 使用新的变量名
+            
+            // 设置文件名为解析出的名称
+            document.getElementById('filename').textContent = fileName;
+            
+            // 开始下载
+            downloadFile(fileUrl, fileName);
+            
+            document.getElementById('redownload-btn').addEventListener('click', () => {
+                const progressBar = document.getElementById('progress-bar');
+                progressBar.style.width = '0%';
+                progressBar.classList.remove('bg-success');
+                progressBar.classList.add('bg-primary');
+                
+                document.getElementById('progress-percent').textContent = '0%';
+                document.getElementById('progress-status').textContent = '准备重新下载...';
+                document.getElementById('progress-status').classList.remove('text-red-500');
+                
+                // 重新下载
+                downloadFile(fileUrl, fileName);
+            });
+        });
+    </script>
+</body>
+</html>
